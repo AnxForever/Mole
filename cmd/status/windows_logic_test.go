@@ -205,19 +205,19 @@ func TestCollectNetworkListsRoutedTunnelOnlyAndShowsDefaultIP(t *testing.T) {
 	}
 	start := time.Now()
 	c.lastNetAt = time.Time{}
-	c.collectNetwork(start, adapters)
+	_, _ = c.collectNetwork(start, adapters, "")
 	counters = map[string]netCounter{
 		"Ethernet":  {rx: 2 << 20, tx: 1 << 20},
 		"Wi-Fi":     {rx: 0, tx: 0},
 		"WireGuard": {rx: 9 << 20, tx: 9 << 20},
 	}
-	stats := c.collectNetwork(start.Add(time.Second), adapters)
+	stats, _ := c.collectNetwork(start.Add(time.Second), adapters, "")
 	for _, n := range stats {
 		if n.Name == "WireGuard" {
 			t.Fatal("a tunnel without the default route must not be listed")
 		}
 	}
-	card := stripANSI(strings.Join(renderNetworkCard(stats, NetworkHistory{}, ProxyStatus{}, 40).lines, "\n"))
+	card := stripANSI(strings.Join(renderNetworkCard(stats, true, "", NetworkHistory{}, ProxyStatus{}, 40).lines, "\n"))
 	if !strings.Contains(card, "10.0.0.2") || strings.Contains(card, "192.168.1.5") {
 		t.Fatalf("network card should show the default-route IP only, got %q", card)
 	}
@@ -235,7 +235,7 @@ func TestCollectProxyLabelsRoutedTunnelAsTunnel(t *testing.T) {
 	if !got.Enabled || !got.IsTunnel {
 		t.Fatalf("routed tunnel = %+v, want a tunnel reading", got)
 	}
-	card := stripANSI(strings.Join(renderNetworkCard([]NetworkStatus{{Name: "x"}}, NetworkHistory{}, got, 40).lines, "\n"))
+	card := stripANSI(strings.Join(renderNetworkCard([]NetworkStatus{{Name: "x"}}, true, "", NetworkHistory{}, got, 40).lines, "\n"))
 	if !strings.Contains(card, "Tunnel") || strings.Contains(card, "Proxy") {
 		t.Fatalf("a tunnel must read as Tunnel, never Proxy: %q", card)
 	}

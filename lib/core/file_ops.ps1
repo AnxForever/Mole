@@ -22,6 +22,7 @@ $script:TotalSizeCleaned = 0
 $script:FilesCleaned = 0
 $script:TotalItems = 0
 $script:OwnerCleanups = 0
+$script:NativeTreeDeleteThreshold = 256
 
 # ============================================================================
 # Safety Validation Functions
@@ -37,6 +38,7 @@ function Get-MolePathSnapshot {
             Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 namespace Mole {
@@ -58,8 +60,93 @@ namespace Mole {
                 if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
                 Info info;
                 if (!GetFileInformationByHandle(handle, out info)) throw new Win32Exception(Marshal.GetLastWin32Error());
-                return new SafePathIdentity { Identity = info.Volume + ":" + info.IndexHigh + ":" + info.IndexLow,
-                    Link = (info.Attributes & 0x400) != 0 };
+                return new SafePathIdentity {
+                    Identity = info.Volume + ":" + info.IndexHigh + ":" + info.IndexLow,
+                    Link = (info.Attributes & 0x400) != 0
+                };
+            }
+        }
+        public static bool Matches(string path, string identity, bool link) {
+            using (SafeFileHandle handle = CreateFile(path, 0x80, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+                if (handle.IsInvalid) return false;
+                Info info;
+                if (!GetFileInformationByHandle(handle, out info)) return false;
+                bool actualLink = (info.Attributes & 0x400) != 0;
+                string actual = info.Volume + ":" + info.IndexHigh + ":" + info.IndexLow;
+                return actualLink == link && string.Equals(actual, identity, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+    }
+    public sealed class SafePathChain {
+        public string Path;
+        public string Identity;
+        public bool Link;
+        public SafePathChain Parent;
+        public static SafePathChain Read(string path, SafePathChain parent) {
+            SafePathIdentity info = SafePathIdentity.Read(path);
+            return FromIdentity(path, info, parent);
+        }
+        public static SafePathChain FromIdentity(string path, SafePathIdentity info, SafePathChain parent) {
+            return new SafePathChain {
+                Path = path, Identity = info.Identity, Link = info.Link, Parent = parent
+            };
+        }
+        public bool Verify() {
+            if (Parent != null && !Parent.Verify()) return false;
+            return SafePathIdentity.Matches(Path, Identity, Link);
+        }
+    }
+    public sealed class SafeTreeDeleteResult {
+        public int Removed;
+        public string FailedPath;
+        public string ErrorMessage;
+        public int ErrorHResult;
+    }
+    public static class SafeTreeDelete {
+        public static SafeTreeDeleteResult Run(string[] paths, SafePathChain[] chains) {
+            SafeTreeDeleteResult result = new SafeTreeDeleteResult();
+            if (paths == null || chains == null || paths.Length != chains.Length) {
+                result.FailedPath = "";
+                result.ErrorMessage = "tree inventory is incomplete";
+                return result;
+            }
+            for (int i = 0; i < paths.Length; i++) {
+                try {
+                    if (chains[i] == null || !chains[i].Verify()) {
+                        result.FailedPath = paths[i];
+                        result.ErrorMessage = "path identity changed";
+                        break;
+                    }
+                    DeleteEntry(paths[i]);
+                    result.Removed++;
+                }
+                catch (Exception ex) {
+                    result.FailedPath = paths[i];
+                    result.ErrorMessage = ex.Message;
+                    result.ErrorHResult = ex.HResult;
+                    break;
+                }
+            }
+            return result;
+        }
+        private static void DeleteEntry(string path) {
+            FileAttributes attributes = File.GetAttributes(path);
+            FileAttributes readOnly = FileAttributes.ReadOnly;
+            if ((attributes & FileAttributes.Directory) != 0) {
+                if ((attributes & readOnly) != 0)
+                    File.SetAttributes(path, attributes & ~readOnly);
+                Directory.Delete(path, false);
+            }
+            else {
+                if ((attributes & readOnly) != 0)
+                    File.SetAttributes(path, attributes & ~readOnly);
+                try { File.Delete(path); }
+                catch {
+                    if ((attributes & readOnly) != 0) {
+                        try { File.SetAttributes(path, attributes); } catch { }
+                    }
+                    throw;
+                }
             }
         }
     }
@@ -70,19 +157,27 @@ namespace Mole {
         # Device/provider paths and network roots are not automatic cleanup roots.
         if ($fullPath -notmatch '^[A-Za-z]:\\') { return $null }
         $entries = @{}
+        $chain = $null
         $current = $fullPath.TrimEnd('\')
         if ($current -match '^[A-Za-z]:$') { $current += '\' }
         $leaf = $true
         while ($current) {
             $info = [Mole.SafePathIdentity]::Read($current)
             if ($info.Link -and (-not $leaf -or -not $AllowLeafLink)) { return $null }
-            $entries[$current] = $info.Identity
+            $entries[$current] = "$($info.Identity)|$([int]$info.Link)"
+            $chain = [Mole.SafePathChain]::FromIdentity($current, $info, $chain)
             $parent = [IO.Path]::GetDirectoryName($current)
             if ($parent -eq $current) { break }
             $current = $parent
             $leaf = $false
         }
-        return @{ Path = $fullPath; Entries = $entries; AllowLeafLink = [bool]$AllowLeafLink }
+        return @{
+            Path = $fullPath
+            Entries = $entries
+            Chain = $chain
+            AllowLeafLink = [bool]$AllowLeafLink
+            FinalPath = $null
+        }
     }
     catch {
         Write-Debug "Could not bind cleanup path: $Path - $_"
@@ -94,6 +189,11 @@ function Test-MolePathSnapshot {
     param($Snapshot)
 
     if ($null -eq $Snapshot) { return $false }
+    if (($Snapshot -is [System.Collections.IDictionary]) -and $Snapshot.Contains('Chain') -and
+        ('Mole.SafePathChain' -as [type])) {
+        try { return $Snapshot['Chain'].Verify() }
+        catch { return $false }
+    }
     $now = Get-MolePathSnapshot -Path $Snapshot.Path -AllowLeafLink:$Snapshot.AllowLeafLink
     if ($null -eq $now -or $now.Entries.Count -ne $Snapshot.Entries.Count) { return $false }
     foreach ($path in $Snapshot.Entries.Keys) {
@@ -115,7 +215,8 @@ function Test-SafePath {
         [Parameter(Mandatory)]
         [string]$Path,
 
-        $WhitelistState = $null
+        $WhitelistState = $null,
+        $Snapshot = $null
     )
     
     # Must have a path
@@ -130,7 +231,16 @@ function Test-SafePath {
     # matches it, and a linked `Microsoft\Credentials` or `.ssh` folder resolves
     # to a target without that segment. Identical spellings, the common case
     # for a cleanup walk, are checked once.
-    $fullPath = Resolve-SafePath -Path $Path
+    # A snapshot captured with the same handle also carries the final path, so
+    # tree walks do not open every child a second time just to resolve aliases.
+    $snapshotPath = $null
+    if ($null -ne $Snapshot) {
+        if ($Snapshot -is [System.Collections.IDictionary]) {
+            if ($Snapshot.Contains('FinalPath')) { $snapshotPath = $Snapshot['FinalPath'] }
+        }
+        else { $snapshotPath = $Snapshot.FinalPath }
+    }
+    $fullPath = if ($snapshotPath) { $snapshotPath } else { Resolve-SafePath -Path $Path }
     if (-not $fullPath) {
         Write-Debug "Could not resolve path: $Path"
         return $false
@@ -157,6 +267,46 @@ function Test-SafePath {
     return $true
 }
 
+function Test-MolePathWithin {
+    param([string]$Parent, [string]$Child)
+
+    if ([string]::IsNullOrWhiteSpace($Parent) -or [string]::IsNullOrWhiteSpace($Child)) { return $false }
+    $parentPath = $Parent.TrimEnd('\')
+    $childPath = $Child.TrimEnd('\')
+    return [string]::Equals($parentPath, $childPath, [StringComparison]::OrdinalIgnoreCase) -or
+        $childPath.StartsWith($parentPath + '\', [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-MoleWhitelistStateForTree {
+    param($State, [string]$Root)
+
+    if ($State.RetainAll -or $State.Roots.Length -eq 0) { return $State }
+    $patterns = New-Object System.Collections.Generic.List[string]
+    $roots = New-Object System.Collections.Generic.List[string]
+    $prefixes = New-Object System.Collections.Generic.List[string]
+    $wild = New-Object System.Collections.Generic.List[bool]
+    for ($i = 0; $i -lt $State.Roots.Length; $i++) {
+        $keep = $State.Wild[$i]
+        if (-not $keep) {
+            $literal = $State.Roots[$i]
+            $keep = (Test-MolePathWithin -Parent $Root -Child $literal) -or
+                (Test-MolePathWithin -Parent $literal -Child $Root)
+        }
+        if (-not $keep) { continue }
+        $patterns.Add($State.Patterns[$i])
+        $roots.Add($State.Roots[$i])
+        $prefixes.Add($State.Prefixes[$i])
+        $wild.Add($State.Wild[$i])
+    }
+    return @{
+        RetainAll = $false
+        Patterns  = $patterns.ToArray()
+        Roots     = $roots.ToArray()
+        Prefixes  = $prefixes.ToArray()
+        Wild      = $wild.ToArray()
+    }
+}
+
 # A junction or symbolic link points at someone else's files. Mole lists and
 # removes the link itself but never walks into it: in Windows PowerShell 5.1,
 # Remove-Item on a junction with children stops at an "Are you sure?" prompt,
@@ -174,7 +324,7 @@ function Test-IsReparsePoint {
 # compares it, so a parent swapped after the walk is refused there. $null means
 # "use Get-MolePathSnapshot instead".
 function Get-MoleChildSnapshot {
-    param($ParentSnapshot, [string]$Path)
+    param($ParentSnapshot, [string]$Path, [switch]$FinalPaths)
 
     try {
         $fullPath = [IO.Path]::GetFullPath($Path)
@@ -183,8 +333,21 @@ function Get-MoleChildSnapshot {
         }
         $info = [Mole.SafePathIdentity]::Read($fullPath)
         $entries = $ParentSnapshot.Entries.Clone()
-        $entries[$fullPath] = $info.Identity
-        return @{ Path = $fullPath; Entries = $entries; AllowLeafLink = $true }
+        $identity = "$($info.Identity)|$([int]$info.Link)"
+        $entries[$fullPath] = $identity
+        $parentChain = $null
+        if (($ParentSnapshot -is [System.Collections.IDictionary]) -and $ParentSnapshot.Contains('Chain')) {
+            $parentChain = $ParentSnapshot['Chain']
+        }
+        $chain = [Mole.SafePathChain]::FromIdentity($fullPath, $info, $parentChain)
+        $finalPath = if ($FinalPaths -and -not $info.Link) { $fullPath } else { $null }
+        return @{
+            Path = $fullPath
+            Entries = $entries
+            Chain = $chain
+            AllowLeafLink = $true
+            FinalPath = $finalPath
+        }
     }
     catch {
         Write-Debug "Could not bind child path: $Path - $_"
@@ -199,7 +362,8 @@ function Get-TreeItemsNoFollow {
         [Parameter(Mandatory)]
         [string]$Path,
 
-        [switch]$SkipUnreadable
+        [switch]$SkipUnreadable,
+        [switch]$FinalPaths
     )
 
     $errorAction = if ($SkipUnreadable) { "SilentlyContinue" } else { "Stop" }
@@ -215,7 +379,7 @@ function Get-TreeItemsNoFollow {
         if (-not (Test-MolePathSnapshot $snapshots[$directory])) { throw "Directory changed: $directory" }
         foreach ($item in @(Get-ChildItem -LiteralPath $directory -Force -ErrorAction $errorAction)) {
             if ($walkTimer.Elapsed.TotalSeconds -ge 15) { throw 'Cleanup walk timed out' }
-            $snapshot = Get-MoleChildSnapshot -ParentSnapshot $snapshots[$directory] -Path $item.FullName
+            $snapshot = Get-MoleChildSnapshot -ParentSnapshot $snapshots[$directory] -Path $item.FullName -FinalPaths:$FinalPaths
             if (-not $snapshot) { $snapshot = Get-MolePathSnapshot -Path $item.FullName -AllowLeafLink }
             if (-not $snapshot) { throw "Unverified child: $($item.FullName)" }
             $item.PSObject.Properties.Add([psnoteproperty]::new('MolePathSnapshot', $snapshot))
@@ -348,8 +512,15 @@ function Get-SafeDirectoryTreeItems {
         }
     }
 
+    $resolvedRoot = Resolve-SafePath -Path $Path
+    if (-not $resolvedRoot) { return @{ Success = $false; Items = @(); Reason = "path identity unavailable" } }
+    $fastFinalPaths = [string]::Equals($resolvedRoot.TrimEnd('\'), $rootSnapshot.Path.TrimEnd('\'),
+        [StringComparison]::OrdinalIgnoreCase)
+    $walkRoot = if ($fastFinalPaths) { $resolvedRoot } else { $Path }
+    $rootSnapshot.FinalPath = if ($fastFinalPaths) { $resolvedRoot } else { $null }
+
     try {
-        $items = @(Get-TreeItemsNoFollow -Path $Path)
+        $items = @(Get-TreeItemsNoFollow -Path $walkRoot -FinalPaths:$fastFinalPaths)
     }
     catch {
         Write-Debug "Could not enumerate directory before removal: $Path - $_"
@@ -360,10 +531,48 @@ function Get-SafeDirectoryTreeItems {
         }
     }
 
-    # One whitelist read for the whole tree, not one per child.
+    # One whitelist read for the whole tree, not one per child. Rules that cannot
+    # intersect this tree are removed once instead of matched for every entry.
     $whitelistState = if ($null -ne $WhitelistState) { $WhitelistState } else { Get-WhitelistState }
+    $treeWhitelistState = Get-MoleWhitelistStateForTree -State $whitelistState -Root $walkRoot
+    $fastProtectedCheck = $true
+    $protectedCandidates = @($script:ExactProtectedPaths) + @($script:ProtectedPaths)
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $protectedCandidates += (Join-Path $env:LOCALAPPDATA 'Packages')
+    }
+    foreach ($protected in $protectedCandidates) {
+        if ([string]::IsNullOrWhiteSpace($protected)) { continue }
+        foreach ($form in @(Get-MoleProtectedPathForms -Protected $protected)) {
+            if (Test-MolePathWithin -Parent $walkRoot -Child $form) { $fastProtectedCheck = $false; break }
+        }
+        if (-not $fastProtectedCheck) { break }
+    }
+
     foreach ($item in $items) {
-        if (-not (Test-SafePath -Path $item.FullName -WhitelistState $whitelistState)) {
+        $snapshot = $item.MolePathSnapshot
+        $finalPath = $null
+        if (($snapshot -is [System.Collections.IDictionary]) -and $snapshot.Contains('FinalPath')) {
+            $finalPath = $snapshot['FinalPath']
+        }
+        $safe = $true
+        if ($finalPath) {
+            if ($fastProtectedCheck) {
+                $protectedSegment = Test-PathHasSegment -NormalizedPath $item.FullName -Segments $script:ProtectedPathSegments
+                $cleanSegment = $false
+                if ($script:MoleCleanPathGuard) {
+                    $cleanSegment = Test-PathHasSegment -NormalizedPath $item.FullName -Segments $script:CleanProtectedPathSegments
+                }
+                if ($protectedSegment -or $cleanSegment) { $safe = $false }
+            }
+            elseif (Test-ProtectedPath -Path $item.FullName -AlreadyResolved) {
+                $safe = $false
+            }
+            if ($safe -and (Test-Whitelisted -Path $item.FullName -State $treeWhitelistState)) { $safe = $false }
+        }
+        else {
+            $safe = Test-SafePath -Path $item.FullName -WhitelistState $whitelistState -Snapshot $snapshot
+        }
+        if (-not $safe) {
             Write-Debug "Protected/whitelisted child rejected before recursive removal: $($item.FullName)"
             return @{
                 Success = $false
@@ -371,12 +580,14 @@ function Get-SafeDirectoryTreeItems {
                 Reason  = "protected or whitelisted entry inside: $($item.FullName)"
             }
         }
+        $item.PSObject.Properties.Add([psnoteproperty]::new('MoleSafePath', $true))
     }
 
     return @{
-        Success = $true
-        Items   = $items
+        Success      = $true
+        Items        = $items
         RootSnapshot = $rootSnapshot
+        WhitelistState = $whitelistState
     }
 }
 
@@ -460,6 +671,9 @@ function Remove-SafeDirectoryTree {
         return $false
     }
 
+    $reuseSafePaths = $tree.ContainsKey('WhitelistState') -and
+        [object]::ReferenceEquals($tree['WhitelistState'], $WhitelistState)
+
     $orderedItems = @()
     if ($null -ne $tree.Items) {
         $orderedItems = @($tree.Items | Sort-Object { $_.FullName.Length } -Descending)
@@ -472,27 +686,78 @@ function Remove-SafeDirectoryTree {
         return $false
     }
 
-    foreach ($item in $orderedItems) {
-        try {
-            if (-not (Test-SafePath $item.FullName -WhitelistState $WhitelistState) -or
-                -not (Test-MolePathSnapshot $item.MolePathSnapshot)) {
-                $Report.Reason = "stopped at $($item.FullName): it changed or is protected"
-                return $false
+    if ($orderedItems.Count -ge $script:NativeTreeDeleteThreshold -and
+        ('Mole.SafeTreeDelete' -as [type])) {
+        $needsSafeCheck = -not $reuseSafePaths
+        if (-not $needsSafeCheck) {
+            foreach ($item in $orderedItems) {
+                $cachedSafe = $item.PSObject.Properties['MoleSafePath']
+                if ($null -eq $cachedSafe -or -not $cachedSafe.Value) { $needsSafeCheck = $true; break }
             }
-            Remove-TreeEntry -Path $item.FullName
-            $Report.Removed++
-            Write-Debug "Removed child item: $($item.FullName)"
         }
-        catch {
-            Write-Debug "Failed to remove child item: $($item.FullName) - $_"
-            if (Test-MoleSharingViolation -Exception $_.Exception) {
+        if ($needsSafeCheck) {
+            foreach ($item in $orderedItems) {
+                if (-not (Test-SafePath -Path $item.FullName -WhitelistState $WhitelistState -Snapshot $item.MolePathSnapshot)) {
+                    $Report.Reason = "stopped at $($item.FullName): it changed or is protected"
+                    return $false
+                }
+            }
+        }
+
+        $paths = [string[]]@($orderedItems | ForEach-Object { $_.FullName })
+        $chains = [Mole.SafePathChain[]]@($orderedItems | ForEach-Object { $_.MolePathSnapshot.Chain })
+        $result = [Mole.SafeTreeDelete]::Run($paths, $chains)
+        $Report.Removed = [int]$result.Removed
+        if ($result.Removed -lt $orderedItems.Count) {
+            $failedPath = if ($result.FailedPath) { $result.FailedPath } else { '<unknown>' }
+            $exception = if ($result.ErrorHResult -ne 0) {
+                [System.Runtime.InteropServices.Marshal]::GetExceptionForHR([int]$result.ErrorHResult)
+            }
+            else { [System.Exception]::new([string]$result.ErrorMessage) }
+            if (Test-MoleSharingViolation -Exception $exception) {
                 $Report.InUse = ($Report.Removed -eq 0)
-                $Report.Reason = if ($Report.InUse) { "in use by another process" } else { "stopped at $($item.FullName): in use by another process" }
+                $Report.Reason = if ($Report.InUse) { "in use by another process" } else { "stopped at ${failedPath}: in use by another process" }
             }
             else {
-                $Report.Reason = "stopped at $($item.FullName): $($_.Exception.Message)"
+                $Report.Reason = "stopped at ${failedPath}: $($result.ErrorMessage)"
             }
+            Write-Debug "Native tree deletion stopped at $failedPath after $($Report.Removed) entries"
             return $false
+        }
+    }
+    else {
+        foreach ($item in $orderedItems) {
+            try {
+                if (-not (Test-MolePathSnapshot $item.MolePathSnapshot)) {
+                    $Report.Reason = "stopped at $($item.FullName): it changed or is protected"
+                    return $false
+                }
+                $cachedSafe = $item.PSObject.Properties['MoleSafePath']
+                $safePath = if ($reuseSafePaths -and $null -ne $cachedSafe -and $cachedSafe.Value) {
+                    $true
+                }
+                else {
+                    Test-SafePath -Path $item.FullName -WhitelistState $WhitelistState -Snapshot $item.MolePathSnapshot
+                }
+                if (-not $safePath) {
+                    $Report.Reason = "stopped at $($item.FullName): it changed or is protected"
+                    return $false
+                }
+                Remove-TreeEntry -Path $item.FullName
+                $Report.Removed++
+                Write-Debug "Removed child item: $($item.FullName)"
+            }
+            catch {
+                Write-Debug "Failed to remove child item: $($item.FullName) - $_"
+                if (Test-MoleSharingViolation -Exception $_.Exception) {
+                    $Report.InUse = ($Report.Removed -eq 0)
+                    $Report.Reason = if ($Report.InUse) { "in use by another process" } else { "stopped at $($item.FullName): in use by another process" }
+                }
+                else {
+                    $Report.Reason = "stopped at $($item.FullName): $($_.Exception.Message)"
+                }
+                return $false
+            }
         }
     }
 

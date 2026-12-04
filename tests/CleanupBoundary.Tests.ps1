@@ -155,6 +155,58 @@ Describe 'Cleanup physical boundaries' {
         Remove-SafeItem -Path $cache -Recurse | Should -BeTrue
         Test-Path -LiteralPath $cache | Should -BeFalse
     }
+    It 'Removes a large tree through the native batch path' {
+        $treeRoot = Join-Path $script:Root 'large'
+        [IO.Directory]::CreateDirectory($treeRoot) | Out-Null
+        foreach ($i in 1..300) { [IO.File]::WriteAllText((Join-Path $treeRoot "f$i.txt"), 'x') }
+        $report = @{}
+
+        Remove-SafeDirectoryTree -Path $treeRoot -Report $report | Should -BeTrue
+
+        Test-Path -LiteralPath $treeRoot | Should -BeFalse
+        $report.Removed | Should -Be 300
+    }
+    It 'Native batch deletion removes a junction link without touching its target' {
+        $treeRoot = Join-Path $script:Root 'large'
+        $target = Join-Path $script:Root 'target'
+        [IO.Directory]::CreateDirectory($treeRoot) | Out-Null
+        [IO.Directory]::CreateDirectory($target) | Out-Null
+        $sentinel = Join-Path $target 'keep.txt'
+        [IO.File]::WriteAllText($sentinel, 'keep')
+        foreach ($i in 1..300) { [IO.File]::WriteAllText((Join-Path $treeRoot "f$i.txt"), 'x') }
+        New-Item -ItemType Junction -Path (Join-Path $treeRoot 'linked') -Target $target | Out-Null
+
+        Remove-SafeDirectoryTree -Path $treeRoot | Should -BeTrue
+
+        Test-Path -LiteralPath $sentinel | Should -BeTrue
+    }
+    It 'Native batch deletion refuses a leaf replaced after validation' {
+        $treeRoot = Join-Path $script:Root 'large'
+        [IO.Directory]::CreateDirectory($treeRoot) | Out-Null
+        foreach ($i in 1..300) { [IO.File]::WriteAllText((Join-Path $treeRoot "f$i.txt"), 'x') }
+        $replaced = Join-Path $treeRoot 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt'
+        [IO.File]::WriteAllText($replaced, 'original')
+        $tree = Get-SafeDirectoryTreeItems -Path $treeRoot
+        Move-Item -LiteralPath $replaced -Destination "$replaced.old"
+        [IO.File]::WriteAllText($replaced, 'replacement')
+
+        Remove-SafeDirectoryTree -Path $treeRoot -ValidatedTree $tree | Should -BeFalse
+
+        Get-Content -LiteralPath $replaced | Should -Be 'replacement'
+    }
+    It 'Native batch deletion reports a locked leaf instead of claiming success' {
+        $treeRoot = Join-Path $script:Root 'large'
+        [IO.Directory]::CreateDirectory($treeRoot) | Out-Null
+        foreach ($i in 1..300) { [IO.File]::WriteAllText((Join-Path $treeRoot "f$i.txt"), 'x') }
+        $locked = Join-Path $treeRoot 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt'
+        [IO.File]::WriteAllText($locked, 'locked')
+        $stream = [IO.File]::Open($locked, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        try {
+            Remove-SafeDirectoryTree -Path $treeRoot | Should -BeFalse
+            Test-Path -LiteralPath $locked | Should -BeTrue
+        }
+        finally { $stream.Dispose() }
+    }
     It 'Reads the whitelist once for a whole tree, not once per child' {
         $tree = Join-Path $script:Root 'tree'
         New-Item -ItemType Directory -Path $tree | Out-Null
@@ -206,7 +258,7 @@ Describe 'Tree walk snapshots' {
             foreach ($key in $fresh.Entries.Keys) { $bound.Entries[$key] | Should -Be $fresh.Entries[$key] -Because $key }
         }
     }
-    It 'Binds the root once and each child from its parent instead of reopening every ancestor' {
+    It 'Binds the root once and reuses a native parent chain for each child' {
         $script:RealSnapshot = ${function:Get-MolePathSnapshot}
         $script:SnapshotCalls = 0
         Mock Get-MolePathSnapshot {
@@ -215,9 +267,8 @@ Describe 'Tree walk snapshots' {
         }
         $items = @(Get-TreeItemsNoFollow -Path $script:Root)
         $items.Count | Should -BeGreaterThan 5
-        # The root once, plus the recheck of each directory entered; no call per child.
-        $entered = 1 + @($items | Where-Object { $_.PSIsContainer -and ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 }).Count
-        $script:SnapshotCalls | Should -Be (1 + $entered)
+        $script:SnapshotCalls | Should -Be 1
+        foreach ($item in $items) { $item.MolePathSnapshot.Chain | Should -Not -BeNullOrEmpty }
     }
     It 'Attaches each snapshot without running the Add-Member cmdlet per entry' {
         Mock Add-Member { throw 'Add-Member called' }

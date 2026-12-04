@@ -1,9 +1,38 @@
 package main
 
 import (
+	"errors"
 	"slices"
 	"testing"
+	"time"
 )
+
+func TestCollectDiskIOFailureIsUnavailable(t *testing.T) {
+	stubPlatform(t)
+	readDiskIOFunc = func() (uint64, uint64, error) { return 0, 0, errors.New("denied") }
+	c := &Collector{}
+	got := c.collectDiskIO(time.Now())
+	if got.Available || got.Error == "" {
+		t.Fatalf("failed disk I/O = %+v, want unavailable with a reason", got)
+	}
+}
+
+func TestCollectNetworkFailureDoesNotAppendZeroHistory(t *testing.T) {
+	stubPlatform(t)
+	readNetCountersFn = func() (map[string]netCounter, error) { return nil, errors.New("denied") }
+	c := &Collector{
+		prevNet:      make(map[string]netCounter),
+		rxHistoryBuf: NewRingBuffer(NetworkHistorySize),
+		txHistoryBuf: NewRingBuffer(NetworkHistorySize),
+	}
+	stats, reason := c.collectNetwork(time.Now(), nil, "")
+	if len(stats) != 0 || reason == "" {
+		t.Fatalf("failed network = (%+v, %q), want unavailable", stats, reason)
+	}
+	if len(c.rxHistoryBuf.Slice()) != 0 || len(c.txHistoryBuf.Slice()) != 0 {
+		t.Fatal("a failed network sample must not append zero activity")
+	}
+}
 
 func TestNewRingBuffer(t *testing.T) {
 	tests := []struct {

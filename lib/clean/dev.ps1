@@ -105,16 +105,32 @@ function Get-MoleOwnerCachePath {
 }
 
 function Invoke-MoleOwnerCacheCleanup {
-    param([string]$Name, [string[]]$Query, [string[]]$Arguments, [string]$Description, [scriptblock]$CanRemove = $null)
+    param(
+        [string]$Name,
+        [string[]]$Query,
+        [string[]]$Arguments,
+        [string]$Description,
+        [scriptblock]$CanRemove = $null,
+        [string]$RelativePath = ''
+    )
 
     if (-not (Test-MoleRemovalCondition -CanRemove $CanRemove)) { return }
-    $path = Get-MoleOwnerCachePath -Name $Name -Arguments $Query
-    if (-not $path -or -not (Test-SafePath $path)) { return }
+    $root = Get-MoleOwnerCachePath -Name $Name -Arguments $Query
+    if (-not $root) { return }
+    $path = if ($RelativePath) { Join-Path -Path $root -ChildPath $RelativePath } else { $root }
+    if (-not (Test-SafePath $path) -or (Test-IsReparsePoint -Path $path)) { return }
     $snapshot = Get-MolePathSnapshot -Path $path
     if (-not $snapshot) { return }
-    # A whole-cache owner command must honor descendant whitelist entries too.
+    # Validate only the tree the owner command can mutate. npm cache clean owns
+    # <cache root>\_cacache, not unrelated packages that may share its parent.
     $tree = Get-SafeDirectoryTreeItems -Path $path
-    if (-not $tree.Success -or -not (Test-MolePathSnapshot $snapshot)) { return }
+    if (-not $tree.Success -or -not (Test-MolePathSnapshot $snapshot)) {
+        if (Test-DryRunMode) {
+            $reason = if ($tree['Reason']) { ": $($tree['Reason'])" } else { "" }
+            Write-DryRun "$Description - not reviewed$reason"
+        }
+        return
+    }
     foreach ($item in $tree.Items) {
         if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return }
     }
@@ -129,7 +145,9 @@ function Invoke-MoleOwnerCacheCleanup {
     }
     # Query again at the boundary; a changed configuration is not the previewed root.
     # One fresh whitelist read for the boundary, not one per cache entry.
-    $current = Get-MoleOwnerCachePath -Name $Name -Arguments $Query
+    $currentRoot = Get-MoleOwnerCachePath -Name $Name -Arguments $Query
+    if (-not $currentRoot) { return }
+    $current = if ($RelativePath) { Join-Path -Path $currentRoot -ChildPath $RelativePath } else { $currentRoot }
     $whitelistState = Get-WhitelistState
     if (-not (Test-MoleRemovalCondition -CanRemove $CanRemove)) { return }
     if ($current -ne $path -or -not (Test-SafePath $path -WhitelistState $whitelistState) -or
@@ -183,7 +201,7 @@ function Clear-NpmCache {
         Clean npm, pnpm, yarn, and bun caches
     #>
     
-    Invoke-MoleOwnerCacheCleanup -Name 'npm' -Query @('config', 'get', 'cache') -Arguments @('cache', 'clean', '--force') -Description 'npm cache'
+    Invoke-MoleOwnerCacheCleanup -Name 'npm' -Query @('config', 'get', 'cache') -Arguments @('cache', 'clean', '--force') -Description 'npm cache' -RelativePath '_cacache'
     Invoke-MoleOwnerCacheCleanup -Name 'pnpm' -Query @('store', 'path') -Arguments @('store', 'prune') -Description 'pnpm store'
 
     # Classic's download cache is rebuildable. Berry's archives are live

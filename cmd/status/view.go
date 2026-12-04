@@ -588,6 +588,12 @@ func formatDiskSMARTLine(disks []DiskStatus) string {
 }
 
 func formatDiskIOLine(io DiskIOStatus) string {
+	if io.Error != "" {
+		return fmt.Sprintf("%-*s %s", metricLabelWidth, "I/O", warnStyle.Render("— unavailable"))
+	}
+	if !io.Available {
+		return fmt.Sprintf("%-*s %s", metricLabelWidth, "I/O", subtleStyle.Render("Collecting..."))
+	}
 	text := fmt.Sprintf("%s R %s · %s W %s MB/s",
 		ioBar(io.ReadRate),
 		formatRateCompact(io.ReadRate),
@@ -695,7 +701,7 @@ func buildCards(m MetricsSnapshot, width int, cpuCores int, batteryProbed bool) 
 		renderDiskCard(m.Disks, m.DiskIO),
 		renderBatteryCard(m.Batteries, batteryProbed),
 		processCard,
-		renderNetworkCard(m.Network, m.NetworkHistory, m.Proxy, width),
+		renderNetworkCard(m.Network, m.NetworkAvailable, m.NetworkError, m.NetworkHistory, m.Proxy, width),
 	}
 	return cards
 }
@@ -705,10 +711,19 @@ func miniBar(percent float64) string {
 	return colorizePercent(percent, strings.Repeat("▮", filled)+strings.Repeat("▯", 5-filled))
 }
 
-func renderNetworkCard(netStats []NetworkStatus, history NetworkHistory, proxy ProxyStatus, cardWidth int) cardData {
+func renderNetworkCard(netStats []NetworkStatus, available bool, collectionErr string, history NetworkHistory, proxy ProxyStatus, cardWidth int) cardData {
 	var lines []string
 	totalRx, totalTx := networkTotals(netStats)
 	var primaryIP string
+
+	if collectionErr != "" {
+		lines = append(lines, warnStyle.Render("— unavailable"))
+		return cardData{icon: iconNetwork, title: "Network", lines: lines}
+	}
+	if !available {
+		lines = append(lines, subtleStyle.Render("Collecting..."))
+		return cardData{icon: iconNetwork, title: "Network", lines: lines}
+	}
 
 	for _, n := range netStats {
 		// The default-route adapter is the Windows counterpart of en0.
@@ -718,7 +733,7 @@ func renderNetworkCard(netStats []NetworkStatus, history NetworkHistory, proxy P
 	}
 
 	if len(netStats) == 0 {
-		lines = append(lines, subtleStyle.Render("Collecting..."))
+		lines = append(lines, subtleStyle.Render("No active adapters"))
 	} else {
 		// Calculate dynamic width
 		// Layout: "Down   " (7) + graph + "  " (2) + rate (approx 10-12)

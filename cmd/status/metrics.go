@@ -69,6 +69,8 @@ type MetricsSnapshot struct {
 	Disks              []DiskStatus       `json:"disks"`
 	DiskIO             DiskIOStatus       `json:"disk_io"`
 	Network            []NetworkStatus    `json:"network"`
+	NetworkAvailable   bool               `json:"network_available"`
+	NetworkError       string             `json:"network_error,omitempty"`
 	NetworkHistory     NetworkHistory     `json:"network_history"`
 	Proxy              ProxyStatus        `json:"proxy"`
 	Batteries          []BatteryStatus    `json:"batteries"`
@@ -91,6 +93,8 @@ type HardwareInfo struct {
 type DiskIOStatus struct {
 	ReadRate  float64 `json:"read_rate"`  // MB/s
 	WriteRate float64 `json:"write_rate"` // MB/s
+	Available bool    `json:"available"`
+	Error     string  `json:"error,omitempty"`
 }
 
 type ProcessInfo struct {
@@ -260,6 +264,8 @@ type collectedMetrics struct {
 	diskStats    []DiskStatus
 	diskIO       DiskIOStatus
 	netStats     []NetworkStatus
+	netAvailable bool
+	netError     string
 	proxyStats   ProxyStatus
 	batteryStats []BatteryStatus
 	allProcs     []ProcessInfo
@@ -363,14 +369,18 @@ func (c *Collector) collect(includeProcesses, full bool) (MetricsSnapshot, error
 
 	// Adapter metadata is refreshed here, before the tasks run, so the network
 	// and proxy tasks read one shared map instead of racing to refresh it.
-	adapters := c.netAdaptersCached(now)
+	adapters, adapterErr := c.netAdaptersCached(now)
 
 	tasks := []func() error{
 		func() error { return cpuErr },
 		func() (err error) { collected.memStats, err = readMemoryFunc(); return },
 		func() (err error) { collected.diskStats, err = readDisksFunc(next.external); return },
 		func() error { collected.diskIO = c.collectDiskIO(now); return nil },
-		func() error { collected.netStats = c.collectNetwork(now, adapters); return nil },
+		func() error {
+			collected.netStats, collected.netError = c.collectNetwork(now, adapters, adapterErr)
+			collected.netAvailable = collected.netError == ""
+			return nil
+		},
 	}
 	if includeProcesses {
 		tasks = append(tasks, func() error { return c.collectProcessesInto(&collected) })
@@ -470,20 +480,22 @@ func (c *Collector) snapshotFromMetrics(now time.Time, uptime uint64, collected 
 	}
 
 	return MetricsSnapshot{
-		CollectedAt:    now,
-		Host:           host,
-		Platform:       platformName(),
-		Uptime:         formatUptime(uptime),
-		UptimeSeconds:  uptime,
-		Procs:          c.processTotal,
-		Hardware:       hw,
-		HealthScore:    score,
-		HealthScoreMsg: scoreMsg,
-		CPU:            collected.cpuStats,
-		Memory:         collected.memStats,
-		Disks:          collected.diskStats,
-		DiskIO:         collected.diskIO,
-		Network:        collected.netStats,
+		CollectedAt:      now,
+		Host:             host,
+		Platform:         platformName(),
+		Uptime:           formatUptime(uptime),
+		UptimeSeconds:    uptime,
+		Procs:            c.processTotal,
+		Hardware:         hw,
+		HealthScore:      score,
+		HealthScoreMsg:   scoreMsg,
+		CPU:              collected.cpuStats,
+		Memory:           collected.memStats,
+		Disks:            collected.diskStats,
+		DiskIO:           collected.diskIO,
+		Network:          collected.netStats,
+		NetworkAvailable: collected.netAvailable,
+		NetworkError:     collected.netError,
 		NetworkHistory: NetworkHistory{
 			RxHistory: c.rxHistoryBuf.Slice(),
 			TxHistory: c.txHistoryBuf.Slice(),
@@ -554,7 +566,7 @@ func (e processEnrichment) apply(snapshot *MetricsSnapshot) {
 func (c *Collector) collectDiskIO(now time.Time) DiskIOStatus {
 	read, write, err := readDiskIOFunc()
 	if err != nil {
-		return DiskIOStatus{}
+		return DiskIOStatus{Error: "disk counters unavailable"}
 	}
 	if c.lastDiskAt.IsZero() {
 		c.prevDiskRead, c.prevDiskWrite = read, write
@@ -568,6 +580,7 @@ func (c *Collector) collectDiskIO(now time.Time) DiskIOStatus {
 	status := DiskIOStatus{
 		ReadRate:  float64(counterDelta(read, c.prevDiskRead)) / 1024 / 1024 / elapsed,
 		WriteRate: float64(counterDelta(write, c.prevDiskWrite)) / 1024 / 1024 / elapsed,
+		Available: true,
 	}
 	c.prevDiskRead, c.prevDiskWrite = read, write
 	c.lastDiskAt = now
@@ -594,16 +607,17 @@ func (c *Collector) primeNetworkCounters(now time.Time) {
 	}
 }
 
-func (c *Collector) netAdaptersCached(now time.Time) map[string]netAdapter {
+func (c *Collector) netAdaptersCached(now time.Time) (map[string]netAdapter, string) {
 	if c.adapters != nil && now.Sub(c.lastAdaptAt) < networkAdapterTTL {
-		return c.adapters
+		return c.adapters, ""
 	}
 	list, err := readNetAdaptersFn()
 	if err != nil {
 		if c.adapters == nil {
 			c.adapters = map[string]netAdapter{}
+			return c.adapters, "network adapters unavailable"
 		}
-		return c.adapters
+		return c.adapters, ""
 	}
 	adapters := make(map[string]netAdapter, len(list))
 	for _, a := range list {
@@ -611,15 +625,16 @@ func (c *Collector) netAdaptersCached(now time.Time) map[string]netAdapter {
 	}
 	c.adapters = adapters
 	c.lastAdaptAt = now
-	return adapters
+	return adapters, ""
 }
 
-func (c *Collector) collectNetwork(now time.Time, adapters map[string]netAdapter) []NetworkStatus {
+func (c *Collector) collectNetwork(now time.Time, adapters map[string]netAdapter, adapterErr string) ([]NetworkStatus, string) {
+	if adapterErr != "" {
+		return nil, adapterErr
+	}
 	counters, err := readNetCountersFn()
 	if err != nil {
-		c.rxHistoryBuf.Add(0)
-		c.txHistoryBuf.Add(0)
-		return nil
+		return nil, "network counters unavailable"
 	}
 
 	if c.lastNetAt.IsZero() {
@@ -675,7 +690,7 @@ func (c *Collector) collectNetwork(now time.Time, adapters map[string]netAdapter
 	totalRx, totalTx := networkTotals(result)
 	c.rxHistoryBuf.Add(totalRx)
 	c.txHistoryBuf.Add(totalTx)
-	return result
+	return result, ""
 }
 
 // networkTotals uses the routed tunnel alone when there is one, because tunnel

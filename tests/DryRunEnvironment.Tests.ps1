@@ -77,9 +77,10 @@ Describe 'GPU shader caches wait for --gpu-shaders' {
         $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $script:Root 'bin\clean.ps1'),[ref]$null,[ref]$null)
         $flow = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Start-Cleanup'},$true)
         Set-Item function:script:Invoke-CleanFlow ([scriptblock]::Create($flow.Body.Extent.Text.TrimStart('{').TrimEnd('}')))
-        foreach ($name in 'Clear-MoleScreen','Get-WindowsVersion','Get-FreeSpace','Reset-CleanupStats','Set-DryRunMode','Invoke-UserCleanup','Clear-BrowserCaches','Clear-GPUShaderCaches','Clear-AppCaches','Invoke-DevToolsCleanup','Invoke-AppCleanup','Invoke-SystemCleanup','Get-CleanupStats','Show-CleanupSummary','Write-MoleError') {
+        foreach ($name in 'Clear-MoleScreen','Get-WindowsVersion','Get-FreeSpace','Reset-CleanupStats','Set-DryRunMode','Invoke-UserCleanup','Clear-BrowserCaches','Clear-GPUShaderCaches','Clear-AppCaches','Invoke-DevToolsCleanup','Invoke-AppCleanup','Invoke-SystemCleanup','Get-CleanupStats','Write-MoleError') {
             Set-Item "function:script:$name" {}
         }
+        function Show-CleanupSummary { param($Stats,$IsDryRun,[switch]$Failed) }
     }
     BeforeEach {
         $script:Icons=@{Solid='-';Admin='-';Success='-'}
@@ -99,5 +100,15 @@ Describe 'GPU shader caches wait for --gpu-shaders' {
     It 'Cleans them when asked' {
         Invoke-CleanFlow -IsDryRun $false -IncludeSystem $false -IncludeGameMedia $false -IncludeGpuShaders $true 6>$null
         Should -Invoke Clear-GPUShaderCaches -Times 1 -Exactly
+    }
+    It 'Marks a top-level cleanup exception as incomplete' {
+        Mock Invoke-UserCleanup { throw 'fixture failure' }
+        Mock Write-MoleError {}
+        Mock Show-CleanupSummary {}
+
+        Invoke-CleanFlow -IsDryRun $false -IncludeSystem $false -IncludeGameMedia $false -IncludeGpuShaders $false 6>$null
+
+        $script:CleanupFailed | Should -BeTrue
+        Should -Invoke Show-CleanupSummary -Times 1 -Exactly -ParameterFilter { $Failed }
     }
 }

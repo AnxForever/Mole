@@ -10,7 +10,7 @@ func TestCalculateHealthScorePerfect(t *testing.T) {
 		CPUStatus{Usage: 10},
 		MemoryStatus{UsedPercent: 20, Pressure: "normal"},
 		[]DiskStatus{{UsedPercent: 30}},
-		DiskIOStatus{ReadRate: 5, WriteRate: 5},
+		DiskIOStatus{Available: true, ReadRate: 5, WriteRate: 5},
 		nil, 0,
 	)
 
@@ -27,7 +27,7 @@ func TestCalculateHealthScoreDetectsIssues(t *testing.T) {
 		CPUStatus{Usage: 95},
 		MemoryStatus{UsedPercent: 95, Pressure: "critical"},
 		[]DiskStatus{{UsedPercent: 98}},
-		DiskIOStatus{ReadRate: 120, WriteRate: 80},
+		DiskIOStatus{Available: true, ReadRate: 120, WriteRate: 80},
 		nil, 0,
 	)
 
@@ -53,7 +53,7 @@ func TestCalculateHealthScoreCapsFailingSMARTAt44(t *testing.T) {
 			{UsedPercent: 30, SmartStatus: smartStatusVerified},
 			{UsedPercent: 20, SmartStatus: smartStatusFailing},
 		},
-		DiskIOStatus{ReadRate: 5, WriteRate: 5},
+		DiskIOStatus{Available: true, ReadRate: 5, WriteRate: 5},
 		nil, 0,
 	)
 
@@ -71,7 +71,7 @@ func TestCalculateHealthScoreDoesNotPenalizeUnavailableSMART(t *testing.T) {
 			CPUStatus{Usage: 10},
 			MemoryStatus{UsedPercent: 20, Pressure: "normal"},
 			[]DiskStatus{{UsedPercent: 30, SmartStatus: status}},
-			DiskIOStatus{ReadRate: 5, WriteRate: 5},
+			DiskIOStatus{Available: true, ReadRate: 5, WriteRate: 5},
 			nil, 0,
 		)
 		if score != 100 || msg != "Excellent" {
@@ -89,7 +89,7 @@ func TestCalculateHealthScoreMonotonicInCPU(t *testing.T) {
 			CPUStatus{Usage: usage},
 			MemoryStatus{UsedPercent: 20, Pressure: "normal"},
 			[]DiskStatus{{UsedPercent: 30}},
-			DiskIOStatus{ReadRate: 5, WriteRate: 5},
+			DiskIOStatus{Available: true, ReadRate: 5, WriteRate: 5},
 			nil, 0,
 		)
 		if score > prev {
@@ -108,7 +108,7 @@ func TestCalculateHealthScoreMonotonicInMemory(t *testing.T) {
 			CPUStatus{Usage: 10},
 			MemoryStatus{UsedPercent: usage, Pressure: "normal"},
 			[]DiskStatus{{UsedPercent: 30}},
-			DiskIOStatus{ReadRate: 5, WriteRate: 5},
+			DiskIOStatus{Available: true, ReadRate: 5, WriteRate: 5},
 			nil, 0,
 		)
 		if score > prev {
@@ -145,7 +145,7 @@ func TestCalculateHealthScoreEdgeCases(t *testing.T) {
 			cpu:     CPUStatus{Usage: 50.0},
 			mem:     MemoryStatus{UsedPercent: 70.0},
 			disks:   []DiskStatus{{UsedPercent: 80.0}},
-			diskIO:  DiskIOStatus{ReadRate: 25.0, WriteRate: 25.0},
+			diskIO:  DiskIOStatus{Available: true, ReadRate: 25.0, WriteRate: 25.0},
 			wantMin: 95,
 			wantMax: 100,
 		},
@@ -154,7 +154,7 @@ func TestCalculateHealthScoreEdgeCases(t *testing.T) {
 			cpu:     CPUStatus{Usage: 10.0},
 			mem:     MemoryStatus{UsedPercent: 40.0, Pressure: "warn"},
 			disks:   []DiskStatus{{UsedPercent: 40.0}},
-			diskIO:  DiskIOStatus{ReadRate: 5.0, WriteRate: 5.0},
+			diskIO:  DiskIOStatus{Available: true, ReadRate: 5.0, WriteRate: 5.0},
 			wantMin: 90,
 			wantMax: 100,
 		},
@@ -163,7 +163,7 @@ func TestCalculateHealthScoreEdgeCases(t *testing.T) {
 			cpu:     CPUStatus{Usage: 10.0},
 			mem:     MemoryStatus{UsedPercent: 30.0},
 			disks:   []DiskStatus{},
-			diskIO:  DiskIOStatus{ReadRate: 5.0, WriteRate: 5.0},
+			diskIO:  DiskIOStatus{Available: true, ReadRate: 5.0, WriteRate: 5.0},
 			wantMin: 95,
 			wantMax: 100,
 		},
@@ -176,6 +176,16 @@ func TestCalculateHealthScoreEdgeCases(t *testing.T) {
 				t.Errorf("calculateHealthScore() = %d, want range [%d, %d]", score, tt.wantMin, tt.wantMax)
 			}
 		})
+	}
+}
+
+func TestCalculateHealthScoreIgnoresUnavailableDiskIO(t *testing.T) {
+	score, msg := calculateHealthScore(CPUStatus{}, MemoryStatus{}, nil, DiskIOStatus{}, nil, 0)
+	unavailableScore, unavailableMsg := calculateHealthScore(CPUStatus{}, MemoryStatus{}, nil, DiskIOStatus{
+		ReadRate: 1000, WriteRate: 1000, Error: "counter failure",
+	}, nil, 0)
+	if unavailableScore != score || unavailableMsg != msg {
+		t.Fatalf("unavailable disk I/O changed health score: (%d, %q) vs (%d, %q)", unavailableScore, unavailableMsg, score, msg)
 	}
 }
 
@@ -234,7 +244,7 @@ func TestHealthScoreBatteryPenalty(t *testing.T) {
 	base := func(batts []BatteryStatus, uptime uint64) int {
 		s, _ := calculateHealthScore(
 			CPUStatus{Usage: 10}, MemoryStatus{UsedPercent: 20},
-			[]DiskStatus{{UsedPercent: 30}}, DiskIOStatus{ReadRate: 5, WriteRate: 5},
+			[]DiskStatus{{UsedPercent: 30}}, DiskIOStatus{Available: true, ReadRate: 5, WriteRate: 5},
 			batts, uptime,
 		)
 		return s

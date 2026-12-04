@@ -437,6 +437,31 @@ Describe "Owner cache accounting" {
         $stats.TotalSizeKB | Should -Be 0
         Should -Invoke Invoke-MoleOwnerProcess -Times 0 -Exactly
     }
+    It "Scopes npm owner cleanup to the _cacache leaf" {
+        $script:NpmCacheRoot = Join-Path $script:Root 'npm-root'
+        $script:NpmCacheLeaf = Join-Path $script:NpmCacheRoot '_cacache'
+        New-Item -ItemType Directory -Path $script:NpmCacheLeaf -Force | Out-Null
+        Mock Get-MoleOwnerCachePath { $script:NpmCacheRoot }
+        Mock Get-SafeDirectoryTreeItems { @{ Success = $true; Items = @() } }
+        Mock Add-DryRunListEntries { }
+        Set-DryRunMode -Enabled $true
+
+        Invoke-MoleOwnerCacheCleanup -Name npm -Query @('config','get','cache') -Arguments @('cache','clean','--force') -Description 'npm cache' -RelativePath '_cacache'
+
+        Should -Invoke Get-SafeDirectoryTreeItems -Times 1 -Exactly -ParameterFilter { $Path -eq $script:NpmCacheLeaf }
+        Should -Invoke Get-SafeDirectoryTreeItems -Times 0 -Exactly -ParameterFilter { $Path -eq $script:NpmCacheRoot }
+        Should -Invoke Add-DryRunListEntries -Times 1 -Exactly -ParameterFilter { $Paths -contains $script:NpmCacheLeaf }
+    }
+    It "Shows a dry-run row when an owner cache cannot be reviewed" {
+        Set-DryRunMode -Enabled $true
+        Mock Get-SafeDirectoryTreeItems { @{ Success = $false; Items = @(); Reason = 'fixture timeout' } }
+        Mock Write-DryRun { }
+
+        Invoke-MoleOwnerCacheCleanup -Name fixture -Query @('path') -Arguments @('prune') -Description 'Fixture cache'
+
+        Should -Invoke Write-DryRun -Times 1 -Exactly -ParameterFilter { $Message -match '^Fixture cache - not reviewed: fixture timeout$' }
+        (Get-CleanupStats).OwnerCleanups | Should -Be 0
+    }
     It "Measures only the space removed by a successful partial prune" {
         Mock Invoke-MoleOwnerProcess {
             Remove-Item -LiteralPath (Join-Path $script:Root 'gone.bin')

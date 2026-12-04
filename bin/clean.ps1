@@ -128,13 +128,15 @@ function Edit-Whitelist {
 function Show-CleanupSummary {
     param(
         [hashtable]$Stats,
-        [bool]$IsDryRun
+        [bool]$IsDryRun,
+        [switch]$Failed
     )
 
     $green = Get-MoleColor -Name Green
     $nc = Get-MoleColor -Name NC
-    $heading = if ($IsDryRun) { 'Dry run complete - no changes made' } else { 'Cleanup complete' }
+    $heading = if ($Failed) { 'Cleanup incomplete' } elseif ($IsDryRun) { 'Dry run complete - no changes made' } else { 'Cleanup complete' }
     $details = @()
+    if ($Failed) { $details += 'One or more cleanup sections failed; review the error above.' }
     if ($Stats.TotalSizeKB -gt 0) {
         $size = Format-ByteSize -Bytes ($Stats.TotalSizeKB * 1024)
         if ($IsDryRun) {
@@ -287,6 +289,7 @@ function Start-Cleanup {
     Set-DryRunMode -Enabled $IsDryRun
 
     # Run cleanup modules
+    $script:CleanupFailed = $false
     try {
         # User essentials (temp, logs, etc.)
         Invoke-UserCleanup -TempDaysOld 7 -LogDaysOld 7
@@ -320,6 +323,7 @@ function Start-Cleanup {
         }
     }
     catch {
+        $script:CleanupFailed = $true
         Write-MoleError "Cleanup error: $_"
     }
     finally {
@@ -331,7 +335,7 @@ function Start-Cleanup {
     $stats = Get-CleanupStats
 
     # Show summary
-    Show-CleanupSummary -Stats $stats -IsDryRun $IsDryRun
+    Show-CleanupSummary -Stats $stats -IsDryRun $IsDryRun -Failed:$script:CleanupFailed
 }
 
 # ============================================================================
@@ -377,4 +381,4 @@ function Main {
 # Run main
 Main
 # A tool's own exit status stays its own; the router returns this one.
-exit 0
+exit ([int]$script:CleanupFailed)

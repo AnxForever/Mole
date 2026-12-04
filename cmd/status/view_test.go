@@ -547,13 +547,33 @@ func TestRenderDiskCardUsesGraphicIOLine(t *testing.T) {
 		{UsedPercent: 50.0, Used: 500 << 30, Total: 1000 << 30},
 		{UsedPercent: 95.0, Used: 18 << 30, Total: 18<<30 + 472<<20, External: true},
 		{UsedPercent: 95.0, Used: 16 << 30, Total: 16<<30 + 444<<20, External: true},
-	}, DiskIOStatus{ReadRate: 0, WriteRate: 24.6})
+	}, DiskIOStatus{ReadRate: 0, WriteRate: 24.6, Available: true})
 
 	if len(card.lines) != 4 {
 		t.Fatalf("renderDiskCard() expected 4 lines without trash, got %d", len(card.lines))
 	}
 	if got := stripANSI(card.lines[3]); got != "I/O    ▯▯▯▯▯ R 0 · ▮▮▯▯▯ W 25 MB/s" {
 		t.Fatalf("I/O line = %q", got)
+	}
+}
+
+func TestDiskIOUnavailableIsNotRenderedAsIdle(t *testing.T) {
+	if got := stripANSI(formatDiskIOLine(DiskIOStatus{Error: "counter failure"})); !strings.Contains(got, "— unavailable") {
+		t.Fatalf("failed disk I/O = %q, want unavailable", got)
+	}
+	if got := stripANSI(formatDiskIOLine(DiskIOStatus{})); !strings.Contains(got, "Collecting...") {
+		t.Fatalf("priming disk I/O = %q, want collecting", got)
+	}
+}
+
+func TestNetworkUnavailableIsNotRenderedAsIdle(t *testing.T) {
+	card := renderNetworkCard(nil, false, "counter failure", NetworkHistory{}, ProxyStatus{}, 40)
+	if got := stripANSI(strings.Join(card.lines, "\n")); !strings.Contains(got, "— unavailable") {
+		t.Fatalf("failed network = %q, want unavailable", got)
+	}
+	card = renderNetworkCard(nil, true, "", NetworkHistory{}, ProxyStatus{}, 40)
+	if got := stripANSI(strings.Join(card.lines, "\n")); !strings.Contains(got, "No active adapters") {
+		t.Fatalf("empty network = %q, want no active adapters", got)
 	}
 }
 

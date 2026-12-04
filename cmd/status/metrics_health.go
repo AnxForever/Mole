@@ -128,15 +128,17 @@ func calculateHealthScore(cpu CPUStatus, mem MemoryStatus, disks []DiskStatus, d
 		}
 	}
 
-	// Disk IO penalty.
+	// Disk IO penalty. An unavailable counter is unknown, not idle.
 	ioPenalty := 0.0
-	totalIO := diskIO.ReadRate + diskIO.WriteRate
-	if totalIO > ioNormalThreshold {
-		if totalIO > ioHighThreshold {
-			ioPenalty = healthIOWeight
-			issues = append(issues, "Heavy Disk IO")
-		} else {
-			ioPenalty = healthIOWeight * (totalIO - ioNormalThreshold) / (ioHighThreshold - ioNormalThreshold)
+	if diskIO.Available {
+		totalIO := diskIO.ReadRate + diskIO.WriteRate
+		if totalIO > ioNormalThreshold {
+			if totalIO > ioHighThreshold {
+				ioPenalty = healthIOWeight
+				issues = append(issues, "Heavy Disk IO")
+			} else {
+				ioPenalty = healthIOWeight * (totalIO - ioNormalThreshold) / (ioHighThreshold - ioNormalThreshold)
+			}
 		}
 	}
 	score -= ioPenalty
