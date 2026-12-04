@@ -134,14 +134,18 @@ param([switch]$Json, [switch]$Watch, [string]$Interval)
     It "Maps <Flag> to <Expected> on the real <Name> command" -ForEach @(
         @{ Name = "uninstall"; Flag = "list"; Expected = "List" },
         @{ Name = "analyze"; Flag = "json"; Expected = "Json" },
-        @{ Name = "remove"; Flag = "dry-run"; Expected = "DryRun" }
+        @{ Name = "remove"; Flag = "dry-run"; Expected = "DryRun" },
+        @{ Name = "wechat"; Flag = "data-root"; Expected = "DataRoot" },
+        @{ Name = "qq"; Flag = "data-root"; Expected = "DataRoot" },
+        @{ Name = "qq"; Flag = "electron-root"; Expected = "ElectronRoot" },
+        @{ Name = "qq"; Flag = "dry-run"; Expected = "DryRun" }
     ) {
         $declared = (Get-Command -Name (Join-Path $script:WindowsDir "bin\$Name.ps1") -CommandType ExternalScript).Parameters
         Resolve-CommandParameterName -Parameters $declared -Flag $Flag | Should -Be $Expected
     }
 
     It "Shows help for every real command" -ForEach @(
-        "clean", "uninstall", "optimize", "analyze", "status", "purge", "installer", "update", "remove"
+        "clean", "uninstall", "optimize", "analyze", "status", "purge", "installer", "wechat", "qq", "update", "remove"
     ) {
         $declared = (Get-Command -Name (Join-Path $script:WindowsDir "bin\$_.ps1") -CommandType ExternalScript).Parameters
         Resolve-CommandParameterName -Parameters $declared -Flag "help" | Should -Be "ShowHelp"
@@ -158,6 +162,8 @@ Describe "mo --help and --version" {
         $output | Should -Match "https://mole\.fit/windows"
         $output | Should -Match "COMMANDS"
         $output | Should -Match "mo uninstall --dry-run"
+        $output | Should -Match "mo wechat"
+        $output | Should -Match "mo qq"
     }
 
     It "Routes the analyse spelling to analyze from the installed File entrypoint" {

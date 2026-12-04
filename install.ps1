@@ -673,7 +673,7 @@ function Get-MoleInstallEntries {
         "README.md", "README_CN.md", "README_DE.md", "README_FR.md", "README_JA.md", "README_KR.md", "README_RU.md", "README_TW.md",
         "README_UA.md", "RELEASE.md", "SECURITY.md", "SECURITY_AUDIT.md", "SYNC.md", "TRADEMARK.md", "VERSION",
         "appfiles.json", "bin", "cmd", "go.mod", "go.sum", "install.ps1", "lib", "mo.cmd", "mo.exe", "mole.cmd", "mole.ps1",
-        "packaging", "quick-install.ps1", "scripts", "tests"
+        "modules", "packaging", "quick-install.ps1", "scripts", "tests"
     )
 }
 
@@ -702,11 +702,13 @@ function Get-MoleInstallNestedFiles {
         "bin\optimize.ps1"
         "bin\installer.ps1"
         "bin\purge.ps1"
+        "bin\qq.ps1"
         "bin\remove.ps1"
         "bin\status.exe"
         "bin\status.ps1"
         "bin\uninstall.ps1"
         "bin\update.ps1"
+        "bin\wechat.ps1"
         "cmd\analyze\cleanable.go"
         "cmd\analyze\cleanable_test.go"
         "cmd\analyze\cli.go"
@@ -739,6 +741,7 @@ function Get-MoleInstallNestedFiles {
         "cmd\analyze\oplog.go"
         "cmd\analyze\oplog_test.go"
         "cmd\analyze\overview_timeout_test.go"
+        "cmd\analyze\overview_total_test.go"
         "cmd\analyze\overview.go"
         "cmd\analyze\platform_other.go"
         "cmd\analyze\platform_windows.go"
@@ -807,6 +810,9 @@ function Get-MoleInstallNestedFiles {
         "lib\core\ui.ps1"
         "lib\core\update_check.ps1"
         "lib\core\version.ps1"
+        "modules\qq\module.ps1"
+        "modules\social\common.ps1"
+        "modules\wechat\module.ps1"
         "packaging\README.md"
         "packaging\scoop\mole.json"
         "packaging\winget\tw93.MoleCLI.installer.yaml"
@@ -848,6 +854,7 @@ function Get-MoleInstallNestedFiles {
         "tests\Release.Tests.ps1"
         "tests\review_gates_test.py"
         "tests\Router.Tests.ps1"
+        "tests\SocialModule.Tests.ps1"
         "tests\TestRunner.Tests.ps1"
         "tests\UI.Tests.ps1"
         "tests\Uninstall.Tests.ps1"

@@ -55,6 +55,7 @@ $script:MoleCleanPathGuard = $true
 
 $script:ExportListFile = "$env:USERPROFILE\.config\mole\clean-list.txt"
 $script:ExportListWritten = $false
+$script:CleanupFailed = $false
 
 # ============================================================================
 # Help

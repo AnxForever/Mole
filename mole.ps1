@@ -169,6 +169,8 @@ function Show-MainHelp {
     Write-HelpRow "mo purge" "Remove old project artifacts"
     Write-HelpRow "mo installer" "Find and remove installer files"
     Write-HelpRow "mo history" "Review cleanup activity"
+    Write-HelpRow "mo wechat" "Inspect WeChat integration"
+    Write-HelpRow "mo qq" "Inspect QQ integration"
     Write-HelpRow "mo update" "Update to latest version"
     Write-HelpRow "mo remove" "Remove Mole from system"
     Write-HelpRow "mo --help" "Show help"
@@ -311,7 +313,7 @@ function Invoke-MoleCommand {
     }
 
     # A previous native command must not make a help-only invocation fail.
-    if ($CommandName -in @("analyze", "status", "history", "uninstall", "purge", "installer", "clean", "remove")) { $global:LASTEXITCODE = 0 }
+    if ($CommandName -in @("analyze", "status", "history", "uninstall", "purge", "installer", "clean", "remove", "wechat", "qq")) { $global:LASTEXITCODE = 0 }
 
     # Execute the command script with arguments using splatting
     # This properly handles switch parameters passed as strings
@@ -387,7 +389,7 @@ function Invoke-MoleCommand {
     finally {
         if ($debugSession) { Complete-MoleDebugSession }
     }
-    if ($CommandName -in @("analyze", "status", "history", "uninstall", "purge", "installer", "clean", "remove")) {
+    if ($CommandName -in @("analyze", "status", "history", "uninstall", "purge", "installer", "clean", "remove", "wechat", "qq")) {
         $script:MoleExitCode = $LASTEXITCODE
     }
 }
@@ -459,7 +461,7 @@ function Main {
         $updateContext = Start-MoleUpdateCheck -RootDir $script:MOLE_ROOT -Version $script:MOLE_VER -Method (Get-MoleInstallMethod -RootDir $script:MOLE_ROOT)
     }
     if ($effectiveCommand) {
-        $validCommands = @("clean", "uninstall", "analyze", "status", "optimize", "purge", "installer", "history", "update", "remove")
+        $validCommands = @("clean", "uninstall", "analyze", "status", "optimize", "purge", "installer", "history", "wechat", "qq", "update", "remove")
 
         if ($effectiveCommand -in $validCommands) {
             Invoke-MoleCommand -CommandName $effectiveCommand -Arguments $effectiveArguments

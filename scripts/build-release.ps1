@@ -249,7 +249,7 @@ foreach ($file in $filesToInclude) {
 }
 
 # Copy directories
-$dirsToInclude = @("bin", "lib", "cmd")
+$dirsToInclude = @("bin", "lib", "cmd", "modules")
 foreach ($dir in $dirsToInclude) {
     $sourcePath = Join-Path $projectRoot $dir
     $destPath = Join-Path $tempBuildDir $dir
